@@ -8,7 +8,11 @@ final class ProgressWindow: NSObject {
     private let bar = NSProgressIndicator()
     private let status = NSTextField(labelWithString: "Starting…")
 
-    init(bookName: String) {
+    /// Cleaning an EPUB has no pages to read: checking and proofreading fill the bar.
+    private let cleaning: Bool
+
+    init(bookName: String, cleaning: Bool = false) {
+        self.cleaning = cleaning
         panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 420, height: 128),
                         styleMask: [.titled, .nonactivatingPanel, .utilityWindow], backing: .buffered, defer: false)
         super.init()
@@ -63,10 +67,10 @@ final class ProgressWindow: NSObject {
             bar.doubleValue = 0.45 + 0.10 * fraction
             status.stringValue = "Laying out page \(current) of \(total)"
         case "preparing":
-            bar.doubleValue = 0.55 + 0.05 * fraction
+            bar.doubleValue = cleaning ? 0.15 * fraction : 0.55 + 0.05 * fraction
             status.stringValue = "Checking spelling"
         case "cleanup":
-            bar.doubleValue = 0.60 + 0.37 * fraction
+            bar.doubleValue = cleaning ? 0.15 + 0.82 * fraction : 0.60 + 0.37 * fraction
             status.stringValue = "Proofreading (\(current) of \(total))"
         case "writing":
             bar.doubleValue = 0.97

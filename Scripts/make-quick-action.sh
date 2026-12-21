@@ -1,14 +1,21 @@
 #!/bin/bash
-# Writes the Finder Quick Action "Convert to EPUB.workflow" into the given directory.
+# Writes the Finder Quick Actions into the given directory: "Convert to EPUB.workflow"
+# (for PDFs) and "Clean Up EPUB.workflow" (for EPUBs).
 #
 #   Scripts/make-quick-action.sh <output-dir>
 #
-# The action runs pdf2epub on each selected PDF (looking in ~/bin, /usr/local/bin and
+# Both run pdf2epub on each selected file (looking in ~/bin, /usr/local/bin and
 # /opt/homebrew/bin) with a progress window, and posts a notification when each finishes.
 set -euo pipefail
 
 out="${1:?usage: make-quick-action.sh <output-dir>}"
-wf="$out/Convert to EPUB.workflow"
+
+# make_action <menu name> <file type> <text in --help that shows a pdf2epub can do this>
+make_action() {
+local menu="$1" uti="$2" needs="$3"
+local input=com.apple.Automator.fileSystemObject
+[ "$uti" = com.adobe.pdf ] && input="$input.PDF"
+local wf="$out/$menu.workflow"
 rm -rf "$wf"
 mkdir -p "$wf/Contents"
 
@@ -20,10 +27,10 @@ read -r -d '' SCRIPT <<'SH' || true
 FLAGS=""
 for dir in "$HOME/bin" /usr/local/bin /opt/homebrew/bin; do
   [ -x "$dir/pdf2epub" ] || continue
-  if "$dir/pdf2epub" --help 2>/dev/null | grep -q "Show a progress window"; then
+  if "$dir/pdf2epub" --help 2>/dev/null | grep -q "@NEEDS@"; then
     PDF2EPUB="$dir/pdf2epub"; FLAGS="--progress-window"; break
   fi
-  [ -z "${PDF2EPUB:-}" ] && PDF2EPUB="$dir/pdf2epub"
+  [ -z "${OLDER:-}" ] && OLDER="$dir/pdf2epub"
 done
 notify() {
   /usr/bin/osascript - "$1" "$2" <<'OSA'
@@ -32,18 +39,22 @@ on run argv
 end run
 OSA
 }
+# An older version can still convert PDFs, but knows nothing about cleaning up EPUBs.
+[ -z "${PDF2EPUB:-}" ] && [ "@TYPE@" = com.adobe.pdf ] && PDF2EPUB="${OLDER:-}"
 if [ -z "${PDF2EPUB:-}" ]; then
-  notify "PDF to EPUB" "pdf2epub is not installed. Run the installer again."
+  notify "PDF to EPUB" "pdf2epub is missing or out of date. Run the installer again."
   exit 1
 fi
 for f in "$@"; do
   name="$(basename "$f")"
   log="$("$PDF2EPUB" $FLAGS "$f" 2>&1)"
   status=$?
+  book="$(printf '%s\n' "$log" | sed -n 's/^Wrote \(.*\) (.*$/\1/p' | tail -n 1)"
+  book="$(basename "${book:-${name%.*}.epub}")"
   if [ $status -eq 0 ]; then
-    notify "PDF to EPUB" "Done: ${name%.*}.epub"
+    notify "PDF to EPUB" "Done: $book"
   elif [ $status -eq 2 ]; then
-    notify "PDF to EPUB" "Done with warnings: ${name%.*}.epub"
+    notify "PDF to EPUB" "Done with warnings: $book"
   else
     notify "PDF to EPUB" "Could not convert $name: $(printf '%s' "$log" | tail -n 1)"
   fi
@@ -51,9 +62,9 @@ done
 SH
 
 xml_escape() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
-ESCAPED="$(printf '%s' "$SCRIPT" | xml_escape)"
+ESCAPED="$(printf '%s' "$SCRIPT" | sed -e "s/@NEEDS@/$needs/" -e "s/@TYPE@/$uti/" | xml_escape)"
 
-cat > "$wf/Contents/Info.plist" <<'PLIST'
+cat > "$wf/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -68,7 +79,7 @@ cat > "$wf/Contents/Info.plist" <<'PLIST'
 			<key>NSMenuItem</key>
 			<dict>
 				<key>default</key>
-				<string>Convert to EPUB</string>
+				<string>$menu</string>
 			</dict>
 			<key>NSMessage</key>
 			<string>runWorkflowAsService</string>
@@ -79,7 +90,7 @@ cat > "$wf/Contents/Info.plist" <<'PLIST'
 			</dict>
 			<key>NSSendFileTypes</key>
 			<array>
-				<string>com.adobe.pdf</string>
+				<string>$uti</string>
 			</array>
 		</dict>
 	</array>
@@ -279,7 +290,7 @@ cat > "$wf/Contents/document.wflow" <<WFLOW
 		<key>applicationPaths</key>
 		<array/>
 		<key>inputTypeIdentifier</key>
-		<string>com.apple.Automator.fileSystemObject.PDF</string>
+		<string>$input</string>
 		<key>outputTypeIdentifier</key>
 		<string>com.apple.Automator.nothing</string>
 		<key>presentationMode</key>
@@ -291,7 +302,7 @@ cat > "$wf/Contents/document.wflow" <<WFLOW
 		<key>serviceApplicationPath</key>
 		<string>/System/Library/CoreServices/Finder.app</string>
 		<key>serviceInputTypeIdentifier</key>
-		<string>com.apple.Automator.fileSystemObject.PDF</string>
+		<string>$input</string>
 		<key>serviceOutputTypeIdentifier</key>
 		<string>com.apple.Automator.nothing</string>
 		<key>serviceProcessesInput</key>
@@ -309,3 +320,7 @@ WFLOW
 
 plutil -lint -s "$wf/Contents/Info.plist" "$wf/Contents/document.wflow"
 echo "wrote $wf"
+}
+
+make_action "Convert to EPUB" com.adobe.pdf "Show a progress window"
+make_action "Clean Up EPUB" org.idpf.epub-container "EPUB to clean up"

@@ -269,7 +269,7 @@ public final class Pipeline {
                     let size = extracted.size
                     group.addTask { (slot, await VisionOCR.recognize(image, pageSize: size, languages: languages), size) }
                     inFlight += 1
-                    if inFlight >= 3, let r = try await group.next() {
+                    if inFlight >= Self.ocrParallelism, let r = try await group.next() {
                         inFlight -= 1
                         store(r.0, r.1, r.2)
                     }
@@ -327,6 +327,11 @@ public final class Pipeline {
             if !numbers.isEmpty { out[p.index] = numbers }
         }
         return out
+    }
+
+    /// OCR requests in flight at once. `PDF2EPUB_OCR_PARALLEL` overrides, for experiments.
+    static var ocrParallelism: Int {
+        ProcessInfo.processInfo.environment["PDF2EPUB_OCR_PARALLEL"].flatMap(Int.init) ?? 3
     }
 
     struct OCRDecision { var ocr: Bool; var quality: Double?; var reason: String }

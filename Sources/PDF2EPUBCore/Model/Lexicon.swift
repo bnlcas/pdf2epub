@@ -63,6 +63,31 @@ public final class Lexicon: @unchecked Sendable {
         return ok
     }
 
+    /// Whether `word` is a word in a common language other than the book's: a capitalized
+    /// "misspelling" in an English book may be German ("Historie") or French.
+    public func isWordInAnotherLanguage(_ word: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        let key = "~other~" + word
+        if let hit = cache[key] { return hit }
+        let checker = NSSpellChecker.shared
+        let mine = String((language ?? "en").prefix(2))
+        var found = false
+        for lang in ["de", "fr", "es", "it", "pt", "nl", "sv", "da", "nb", "en"] where lang != mine {
+            guard let code = checker.availableLanguages.first(where: { $0 == lang || $0.hasPrefix(lang + "_") }) else { continue }
+            // A listed language whose dictionary isn't installed accepts everything (seen
+            // with "nb"); skip any that passes a nonsense word.
+            if checker.checkSpelling(of: "xqzvbnk", startingAt: 0, language: code, wrap: false,
+                                     inSpellDocumentWithTag: 0, wordCount: nil).location == NSNotFound { continue }
+            for form in [word, word.lowercased()] where checker.checkSpelling(of: form, startingAt: 0, language: code, wrap: false,
+                                                                               inSpellDocumentWithTag: 0, wordCount: nil).location == NSNotFound {
+                found = true
+            }
+            if found { break }
+        }
+        cache[key] = found
+        return found
+    }
+
     /// The spell checker's suggested corrections for a misspelled word.
     public func guesses(_ word: String) -> [String] {
         lock.lock(); defer { lock.unlock() }

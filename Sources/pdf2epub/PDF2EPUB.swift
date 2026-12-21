@@ -7,16 +7,18 @@ import PDF2EPUBCore
 struct PDF2EPUB: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "pdf2epub",
-        abstract: "Convert a PDF book or article into a clean, reflowable EPUB.",
+        abstract: "Convert a PDF book or article into a clean, reflowable EPUB, or clean up an existing EPUB.",
         discussion: """
+        Given an EPUB made from a scan, it corrects OCR misreadings and rejoins paragraphs split by page breaks, leaving the rest of the book as it was. Only -o, --no-llm, --keep-intermediate, --verbose and --progress-window apply.
+
         Exit status: 0 on success, 1 on failure, 2 on success with warnings.
         """,
-        version: "1.1.2")
+        version: "1.2.0")
 
-    @Argument(help: "The PDF to convert.", completion: .file(extensions: ["pdf"]))
+    @Argument(help: "The PDF to convert, or the EPUB to clean up.", completion: .file(extensions: ["pdf", "epub"]))
     var input: String
 
-    @Option(name: .shortAndLong, help: "Output path (default: next to the input, with .epub).")
+    @Option(name: .shortAndLong, help: "Output path (default: next to the input, as book.epub, or \"book (cleaned).epub\" for an EPUB).")
     var output: String?
 
     @Option(help: ArgumentHelp("Device profile: " + Profile.all.map { "\($0.name) (\($0.summary))" }.joined(separator: ", ") + "."))
@@ -76,24 +78,62 @@ struct PDF2EPUB: AsyncParsableCommand {
         }
     }
 
-    /// Runs the conversion in the background while AppKit drives a progress window.
+    /// Runs the work in the background while AppKit drives a progress window.
     @MainActor
-    static func convertWithWindow(_ pipeline: Pipeline, log: Log, input: URL, output: URL) async throws -> ConversionReport {
+    static func withWindow<T: Sendable>(_ log: Log, input: URL, cleaning: Bool = false, _ work: @escaping () async throws -> T) async throws -> T {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)   // no Dock icon
-        let window = ProgressWindow(bookName: input.deletingPathExtension().lastPathComponent)
+        let window = ProgressWindow(bookName: input.deletingPathExtension().lastPathComponent, cleaning: cleaning)
         window.show()
         log.onProgress = { stage, current, total in
             DispatchQueue.main.async { window.update(stage: stage, current: current, total: total) }
         }
         defer { window.close() }
-        return try await Task.detached { try await pipeline.convert(input: input, output: output) }.value
+        return try await Task.detached { try await work() }.value
+    }
+
+    /// The EPUB route: proofread the text, keep everything else.
+    func cleanEPUB(_ input: URL) async throws {
+        let output = self.output.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath).standardizedFileURL }
+            ?? EPUBCleaner.defaultOutput(for: input)
+        guard output.resolvingSymlinksInPath() != input.resolvingSymlinksInPath() else {
+            throw ValidationError("The output would overwrite the original. Choose another name with -o.")
+        }
+        var options = ConversionOptions()
+        options.keepIntermediate = keepIntermediate.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
+        let log = Log(verbose: verbose)
+        let epub = EPUBCleaner(options: options, log: log)
+        if !noLLM { epub.cleaner = LLMCleaner.makeIfAvailable(log: log) }
+        do {
+            let report = progressWindow
+                ? try await Self.withWindow(log, input: input, cleaning: true) { try await epub.clean(input: input, output: output) }
+                : try await epub.clean(input: input, output: output)
+            for c in report.corrections { log.debug("  \(c)") }
+            log.info("Wrote \(report.output.path) (\(report.corrections.count) corrections, \(report.joins) paragraphs rejoined)")
+            try finish(report.warnings, log: log)
+        } catch let error as CleanError {
+            log.info("error: \(error.description)")
+            throw ExitCode(1)
+        }
+    }
+
+    /// Lists any warnings and exits with the status that says so.
+    func finish(_ warnings: [String], log: Log) throws {
+        guard !warnings.isEmpty else { return }
+        log.info("\(warnings.count) warning(s):")
+        for w in warnings.prefix(20) { log.info("  - \(w)") }
+        if warnings.count > 20 { log.info("  … and \(warnings.count - 20) more") }
+        throw ExitCode(2)
     }
 
     mutating func run() async throws {
         let inputURL = URL(fileURLWithPath: (input as NSString).expandingTildeInPath).standardizedFileURL
         guard FileManager.default.fileExists(atPath: inputURL.path) else {
             throw ValidationError("No such file: \(input)")
+        }
+        if inputURL.pathExtension.lowercased() == "epub" {
+            try await cleanEPUB(inputURL)
+            return
         }
         let outputURL = output.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath).standardizedFileURL }
             ?? inputURL.deletingPathExtension().appendingPathExtension("epub")
@@ -130,17 +170,12 @@ struct PDF2EPUB: AsyncParsableCommand {
         do {
             let report: ConversionReport
             if progressWindow {
-                report = try await Self.convertWithWindow(pipeline, log: log, input: inputURL, output: outputURL)
+                report = try await Self.withWindow(log, input: inputURL) { try await pipeline.convert(input: inputURL, output: outputURL) }
             } else {
                 report = try await pipeline.convert(input: inputURL, output: outputURL)
             }
             log.info("Wrote \(report.output.path) (\(report.chapters) chapters, \(report.pages) pages, \(report.ocrPages) OCR'd, \(report.stats.totalBytes / 1024) KB)")
-            if !report.warnings.isEmpty {
-                log.info("\(report.warnings.count) warning(s):")
-                for w in report.warnings.prefix(20) { log.info("  - \(w)") }
-                if report.warnings.count > 20 { log.info("  … and \(report.warnings.count - 20) more") }
-                throw ExitCode(2)
-            }
+            try finish(report.warnings, log: log)
         } catch let error as ConversionError {
             log.info("error: \(error.description)")
             throw ExitCode(1)

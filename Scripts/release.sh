@@ -3,8 +3,8 @@
 #
 #   Scripts/release.sh            # → dist/PDF-to-EPUB-<version>.pkg
 #
-# The package installs pdf2epub to /usr/local/bin and the "Convert to EPUB" Quick Action
-# for the user who runs the installer. Requires (one-time setup, see README):
+# The package installs pdf2epub to /usr/local/bin and the Quick Actions
+# ("Convert to EPUB", "Clean Up EPUB") for the user who runs the installer. Requires (one-time setup, see README):
 #   - "Developer ID Application" and "Developer ID Installer" certificates in the keychain
 #   - notarytool credentials: xcrun notarytool store-credentials pdf2epub-notary …
 #
@@ -40,21 +40,23 @@ codesign --force --timestamp --options runtime --identifier "$BUNDLE_ID" \
   --sign "$APP_IDENTITY" "$root/usr/local/bin/pdf2epub"
 codesign --verify --strict --verbose=1 "$root/usr/local/bin/pdf2epub"
 
-# The Quick Action lives in Application Support; postinstall copies it into the
+# The Quick Actions live in Application Support; postinstall copies them into the
 # installing user's ~/Library/Services, where Finder looks for Quick Actions.
 Scripts/make-quick-action.sh "$support" >/dev/null
 
 cat > "$work/scripts/postinstall" <<'POST'
 #!/bin/bash
-# Runs as root. Install the Quick Action for the user at the console.
+# Runs as root. Install the Quick Actions for the user at the console.
 user="$(stat -f %Su /dev/console)"
 [ -n "$user" ] && [ "$user" != "root" ] || exit 0
 home="$(dscl . -read "/Users/$user" NFSHomeDirectory | awk '{print $2}')"
-src="/Library/Application Support/PDF to EPUB/Convert to EPUB.workflow"
+src="/Library/Application Support/PDF to EPUB"
 dest="$home/Library/Services"
 sudo -u "$user" mkdir -p "$dest"
-rm -rf "$dest/Convert to EPUB.workflow"
-sudo -u "$user" cp -R "$src" "$dest/"
+for action in "Convert to EPUB.workflow" "Clean Up EPUB.workflow"; do
+  rm -rf "$dest/$action"
+  sudo -u "$user" cp -R "$src/$action" "$dest/"
+done
 sudo -u "$user" /System/Library/CoreServices/pbs -update 2>/dev/null || true
 exit 0
 POST
@@ -71,6 +73,9 @@ cat > "$work/resources/welcome.html" <<'HTML'
 <p>After installing, right-click any PDF in Finder and choose
 <b>Quick Actions &rarr; Convert to EPUB</b>. The book appears next to the PDF, and a
 notification tells you when it's done. Big scanned books can take a few minutes.</p>
+<p>To fix scanning errors in an EPUB you already have, right-click it and choose
+<b>Quick Actions &rarr; Clean Up EPUB</b>. You get a corrected copy; the original isn't
+changed.</p>
 <p>Requires macOS 26 or later on an Apple Silicon Mac. With Apple Intelligence turned on,
 conversions also get an on-device proofreading pass.</p>
 </body></html>

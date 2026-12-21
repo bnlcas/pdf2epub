@@ -18,11 +18,17 @@ public final class OCRFixer {
         return !w.isEmpty && w.allSatisfy(\.isLetter) ? w : nil
     }
 
+    /// Long words (8+ letters) may also have lost or gained one vowel: OCR merges "eo" into
+    /// "c" ("Simultancusly"). In short words a vowel more or less is too often another word.
+    static let slackLength = 8
+
     /// Dictionary suggestions that are an OCR confusion away from `word`.
     func confusableGuesses(_ word: String) -> [String] {
         guard let lexicon = suspects?.lexicon else { return [] }
+        let slack = word.count >= Self.slackLength
         return lexicon.guesses(word).filter {
-            !$0.contains(" ") && !$0.contains("-") && $0 != word && Self.isOCRConfusion(word, $0) && lexicon.isWord($0)
+            !$0.contains(" ") && !$0.contains("-") && $0 != word
+                && Self.isOCRConfusion(word, $0, vowelSlack: slack) && lexicon.isWord($0)
         }
     }
 
@@ -43,16 +49,22 @@ public final class OCRFixer {
                       (suspects.counts[word.lowercased()] ?? 0) < 3 else { continue }
                 let capitalized = word.first?.isUppercase == true
                 let lower = word.lowercased()
+                let long = word.count >= Self.slackLength
                 let answer: String?
                 if let c = cache[word] { answer = c } else {
-                    // The correction must be a word this book itself uses elsewhere.
+                    // The correction must be a word this book itself uses elsewhere; for long
+                    // words a unique dictionary match is evidence enough.
                     let guesses = confusableGuesses(lower).filter {
-                        $0.allSatisfy(\.isLowercase) && (suspects.counts[$0] ?? 0) >= 2
+                        $0.allSatisfy(\.isLowercase) && (long || (suspects.counts[$0] ?? 0) >= 2)
                     }
-                    // Capitalized words may be foreign ("Historie"): only the multi-letter
-                    // confusions (tl→d, rn→m, cl→d) are safe enough there.
+                    // Capitalized words may be foreign ("Historie" is German) or names. Fix them
+                    // only via the multi-letter confusions (tl→d, rn→m, cl→d), or when the word
+                    // is long and no common language knows it ("Simultancusly").
                     let multi = ["tl", "rn", "cl", "li", "vv"]
-                    let ok = guesses.count == 1 && (!capitalized || multi.contains { guesses[0].contains($0) && !lower.contains($0) })
+                    let safeCapital = !capitalized
+                        || guesses.first.map { g in multi.contains { g.contains($0) && !lower.contains($0) } } == true
+                        || (long && !suspects.lexicon.isWordInAnotherLanguage(word))
+                    let ok = guesses.count == 1 && safeCapital
                     answer = ok ? (capitalized ? guesses[0].prefix(1).uppercased() + guesses[0].dropFirst() : guesses[0]) : nil
                     cache[word] = answer
                 }
@@ -118,10 +130,12 @@ public final class OCRFixer {
         }
         // The change must be something OCR does (tl→d, c→e), not a respelling: "ancle" →
         // "ankle" modernizes Austen, "Peroz" → "Perez" invents a name.
-        guard Self.isOCRConfusion(original, answer) else { return nil }
-        // Capitalized words are mostly names; only fix them into a common word ("Tbe" → "The").
+        guard Self.isOCRConfusion(original, answer, vowelSlack: letters(original).count >= Self.slackLength) else { return nil }
+        // Capitalized words are mostly names; only fix them into a common word ("Tbe" → "The"),
+        // and never one that is a word in another language ("Historie").
         if original.first?.isUppercase == true, let lexicon = suspects?.lexicon {
-            guard !lexicon.isWord(original.lowercased()), lexicon.isWord(answer.lowercased()) else { return nil }
+            guard !lexicon.isWord(original.lowercased()), lexicon.isWord(answer.lowercased()),
+                  !lexicon.isWordInAnotherLanguage(original) else { return nil }
         }
 
         guard let lexicon = suspects?.lexicon else { return nil }
@@ -133,8 +147,9 @@ public final class OCRFixer {
 
     /// True if `a` and `b` differ only by the confusions OCR engines actually make:
     /// c/e, i/l/1, 0/o, h/b, and the ligature-like rn→m, cl→d, tl→d ("Setdements" for
-    /// "Settlements"), li→h, vv→w. Letters are never simply added or dropped.
-    static func isOCRConfusion(_ a: String, _ b: String) -> Bool {
+    /// "Settlements"), li→h, vv→w. With `vowelSlack`, one vowel may also be added or
+    /// dropped ("Simultancusly"); consonants never are ("economick" stays).
+    static func isOCRConfusion(_ a: String, _ b: String, vowelSlack: Bool = false) -> Bool {
         func canonical(_ s: String) -> String {
             var t = s.lowercased()
             for (from, to) in [("rn", "m"), ("cl", "d"), ("tl", "d"), ("li", "h"), ("vv", "w")] {
@@ -154,7 +169,26 @@ public final class OCRFixer {
             }
             return out
         }
-        return canonical(a) == canonical(b)
+        if canonical(a) == canonical(b) { return true }
+        guard vowelSlack else { return false }
+        return isMergedGlyph(a.lowercased(), b.lowercased())
+    }
+
+    /// Two adjacent letters read as one look-alike glyph: "eo" → "c" ("simultancusly").
+    /// After trimming the common ends, one glyph stands for two letters: a look-alike of
+    /// one of them (c/e, i/l/1, o/0, h/b) next to a vowel. A vowel dropped or added on its
+    /// own is a respelling or another language ("pleasaunce", "domestica", "descente"), not
+    /// a misread, and is refused.
+    static func isMergedGlyph(_ a: String, _ b: String) -> Bool {
+        var x = Array(a), y = Array(b)
+        while let p = x.first, p == y.first { x.removeFirst(); y.removeFirst() }
+        while let p = x.last, p == y.last { x.removeLast(); y.removeLast() }
+        let (one, two) = x.count < y.count ? (x, y) : (y, x)
+        guard one.count == 1, two.count == 2 else { return false }
+        let classes: [Set<Character>] = [["c", "e"], ["i", "l", "1"], ["o", "0"], ["h", "b"]]
+        func lookAlike(_ p: Character, _ q: Character) -> Bool { classes.contains { $0.contains(p) && $0.contains(q) } }
+        let g = one[0]
+        return (lookAlike(g, two[0]) && "aeo".contains(two[1])) || (lookAlike(g, two[1]) && "aeo".contains(two[0]))
     }
 
     static func isPunctuationRepair(_ a: String, _ b: String) -> Bool {

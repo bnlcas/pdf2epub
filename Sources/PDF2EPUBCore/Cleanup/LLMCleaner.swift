@@ -18,6 +18,17 @@ public final class LLMCleaner: BlockCleaner {
     let model: SystemLanguageModel
     var transcript: [String] = []
     public var transcriptURL: URL?
+    /// What `Block.page` counts, for messages: pages of a PDF, sections of an EPUB.
+    var pageNoun = "page"
+    /// In an EPUB, note numbers are often plain text ("speech45"). Digits never change, so
+    /// asking about them only invites a stray apostrophe ("speech’45"). And an answer must
+    /// leave real words behind: there may have been no OCR, so nothing to repair ("C" → "C'").
+    var isStrict = false
+
+    func accepts(_ fixed: String) -> Bool {
+        guard isStrict, let suspects else { return true }
+        return fixed.filter(\.isLetter).count >= 3 && !suspects.hasSuspectWords(fixed)
+    }
     var fixCache: [String: String?] = [:]
     var refusals = Set<Int>()
     public var suspects: OCRSuspects? {
@@ -85,7 +96,7 @@ public final class LLMCleaner: BlockCleaner {
         log.debug("cleanup: \(tasks.count) question(s), \(changed) change(s)")
         if !refusals.isEmpty {
             let pages = refusals.sorted().prefix(12).map { String($0 + 1) }.joined(separator: ", ")
-            log.warn("the model declined to review \(refusals.count) page(s) (\(pages)); kept the unreviewed text there")
+            log.warn("the model declined to review \(refusals.count) \(pageNoun)(s) (\(pages)); kept the unreviewed text there")
         }
         if let url = transcriptURL {
             try? transcript.joined(separator: "\n\n").write(to: url, atomically: true, encoding: .utf8)
@@ -103,7 +114,7 @@ public final class LLMCleaner: BlockCleaner {
             }
             // Enough fix questions for the cap: keep scanning only for structural ones.
             if b.flags.contains(.lowConfidence), let suspects, fixes < maxQuestions {
-                for fragment in suspects.suspects(in: InlineStyle.stripSuperscripts(b.text)).prefix(8) {
+                for fragment in suspects.suspects(in: InlineStyle.stripSuperscripts(b.text)).filter({ !isStrict || !$0.contains(where: \.isNumber) }).prefix(8) {
                     // A plain word gets a question only if some dictionary word could be the
                     // answer (an OCR confusion away); otherwise no answer could pass validation.
                     if let word = OCRFixer.plainWord(fragment) {
@@ -147,7 +158,7 @@ public final class LLMCleaner: BlockCleaner {
             } else {
                 let sentence = Self.sentence(around: fragment, in: b.plainText)
                 let answer = await ask(Self.fixInstructions, "Sentence: \(sentence)\nFragment: \(fragment)", page: b.page, log: log)
-                fixed = answer.flatMap { fixer.validFix(original: fragment, answer: $0) }
+                fixed = answer.flatMap { fixer.validFix(original: fragment, answer: $0) }.flatMap { accepts($0) ? $0 : nil }
                 fixCache[fragment] = fixed
             }
             guard let fixed, fixed != fragment else { return false }

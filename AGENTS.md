@@ -3,7 +3,8 @@
 pdf2epub turns PDF books (born-digital or scanned) into clean, reflowable EPUBs for e-ink
 readers. It is a single native macOS binary that uses only Apple frameworks (PDFKit,
 CoreGraphics, Vision, Foundation Models). It ships with a Finder Quick Action so that
-people who never open Terminal can use it.
+people who never open Terminal can use it. Given an EPUB instead, it proofreads the text
+in place (a second Quick Action, "Clean Up EPUB").
 
 **Who it's for:** readers, not programmers. Every behavior should work from a right-click
 in Finder with no setup. The bar is "reads like a publisher made it": real paragraphs,
@@ -49,9 +50,11 @@ Sources/PDF2EPUBCore/
   Structure/   ChapterBuilder, PrintedContents (+ FolioMap), FootnoteLinker,
                EndnoteLinker
   Images/      FigureDetector, ImageEncoder
-  EPUB/        Profile (device profiles), XHTMLRenderer, EPUBWriter, ZipWriter
+  EPUB/        Profile (device profiles), XHTMLRenderer, EPUBWriter, ZipWriter, ZipReader
+  Repair/      EPUBCleaner (EPUB in, corrected EPUB out), XHTMLText (in-place text edits)
   Pipeline/    Pipeline (orchestration), Log (progress), Debug (--dump-page)
-Tests/PDF2EPUBCoreTests/     HeuristicsTests, GoldenTests, Fixtures/ (+ sources/)
+Tests/PDF2EPUBCoreTests/     HeuristicsTests, EPUBCleanerTests, GoldenTests,
+                             Fixtures/ (+ sources/)
 Scripts/                     install, uninstall, package, release, make-quick-action,
                              make-fixtures, excerpt-pdf
 TestCorpus/                  local test books: git-ignored (often copyrighted)
@@ -76,6 +79,21 @@ TestCorpus/                  local test books: git-ignored (often copyrighted)
 
 `--keep-intermediate dir` dumps the block lists at each stage, the model transcript and
 the dictionary fixes. Start any bug investigation there.
+
+## Cleaning an EPUB (EPUBCleaner)
+
+EPUB input skips the pipeline above. Each passage of text becomes a `Block`, goes through
+`OCRFixer` and `LLMCleaner`, and the result is diffed back onto the source bytes.
+
+- **Never re-serialize the XHTML.** Edits go through `XHTMLText.rewrite`/`join`, so untouched
+  files and markup stay byte-identical. The original file is never overwritten.
+- **The text may not be OCR at all** (a publisher's EPUB), so anything that could alter good
+  prose needs stronger evidence than on a scanned page: coinages, foreign passages, verse,
+  indexes and the book's quote style are left alone.
+- Contents lists (nav, NCX) are corrected too but don't count as word usage, or a misread
+  heading would look like a recurring name.
+- DRM is refused; obfuscated fonts (also in `encryption.xml`) are fine.
+- `--keep-intermediate` writes `corrections.txt`, `joins.txt` and the model transcript.
 
 ## Conventions you must know
 
@@ -159,9 +177,9 @@ the dictionary fixes. Start any bug investigation there.
 4. Commit and tag `vX.Y.Z`. The maintainer pushes and attaches the `.pkg` to the GitHub
    release.
 
-The package installs `/usr/local/bin/pdf2epub` and copies the Quick Action into the
-installing user's `~/Library/Services`. The Quick Action picks a binary that supports
-`--progress-window`. `Scripts/uninstall.sh` removes everything.
+The package installs `/usr/local/bin/pdf2epub` and copies the Quick Actions into the
+installing user's `~/Library/Services`. Each Quick Action picks a binary that supports
+the feature it needs (by its `--help` text). `Scripts/uninstall.sh` removes everything.
 
 ## Adding a device profile
 
@@ -170,6 +188,10 @@ cover size, CSS) and list it in `Profile.all`. The CLI picks it up automatically
 
 ## Backlog / known limits
 
+- EPUB clean-up leaves running heads and page numbers that are stranded in the text, and
+  can't read EPUBs stored as folders.
+- PDF conversion can leave line-end hyphens inside some notes ("some- times");
+  `EPUBCleaner.repair` already fixes these and could be shared.
 - Inline math and stacked fractions come out as approximate text (a non-goal).
 - Contents titles keep the text layer's spelling ("The Glory of Tang", missing its
   apostrophe).

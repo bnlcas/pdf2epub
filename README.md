@@ -2,6 +2,7 @@
 
 Convert PDFs into clean reflowable EPUBs on macOS.
 Built with Apple's PDFKit, Vision and Foundation Models to scan, format and clean up PDFs and turn them into EPUB files. Works on scans and transcriptions.
+It can also clean up an EPUB you already have, if it was made from a poor scan.
 
 Just want to convert some books? Follow the [Quick start](#quick-start) below. No Terminal
 needed. Developers can [build from source](#build-from-source).
@@ -25,6 +26,9 @@ needed. Developers can [build from source](#build-from-source).
 4. **Convert:** right-click a PDF → **Quick Actions → Convert to EPUB**. You can select
    several PDFs at once. A notification appears when each book is done, and the `.epub` is
    saved next to the original PDF.
+   To fix an EPUB that is full of scanning errors, right-click it → **Quick Actions → Clean
+   Up EPUB**. A corrected copy, `<name> (cleaned).epub`, appears next to it. (Turn this action
+   on the same way as in step 3 if it isn't listed.)
 5. **Allow permissions on first use.** The first time you convert, macOS may ask whether to
    allow access to the folder the PDF is in (Desktop, Documents, Downloads…) or to show
    notifications. Click **Allow**, or the conversion can't read the PDF or tell you it
@@ -33,14 +37,15 @@ needed. Developers can [build from source](#build-from-source).
 Good to know:
 
 - Big scanned books can take a few minutes. Born-digital PDFs are usually quick.
-- The Quick Action only appears when PDFs are selected.
+- **Convert to EPUB** only appears when PDFs are selected, and **Clean Up EPUB** when EPUBs are.
+- Copy-protected (DRM) EPUBs, such as most store purchases, can't be cleaned up.
 - Quick Actions are a built-in macOS feature, so they also show up in Finder's preview pane
   and in the *Services* menu.
 - The installer also adds the `pdf2epub` command for Terminal users. See [Usage](#usage) for
   its options.
 - **Uninstall:** run `Scripts/uninstall.sh` (also handy to clean up before reinstalling).
   It removes `/usr/local/bin/pdf2epub`, `~/bin/pdf2epub`, `/Library/Application Support/PDF
-  to EPUB`, `~/Library/Services/Convert to EPUB.workflow`, and the installer's receipt.
+  to EPUB`, both Quick Actions in `~/Library/Services`, and the installer's receipt.
 
 ## Build from source
 
@@ -70,6 +75,7 @@ blocks it the first time: open System Settings → Privacy & Security and click
 
 ```bash
 pdf2epub book.pdf                       # writes book.epub next to it
+pdf2epub scan.epub                      # writes "scan (cleaned).epub" next to it
 ```
 
 ```
@@ -134,6 +140,16 @@ PDF ─► Ingest ─► Layout heuristics ─► LLM review ─► Structure �
   become linked notes in the same file; references to a Notes chapter link to the right
   endnote and back. Figures and captions are paired. Packaging uses its own zip writer, with `mimetype`
   stored first.
+
+### Cleaning up an EPUB
+
+For an EPUB, only the proofreading runs (`Repair/`): the same dictionary fixes and model
+questions, plus leftover line-end hyphens ("mathemati- cal"), lost spaces ("ofthe") and
+paragraphs split by a page break. The book is edited in place. `XHTMLText` ties every
+character to the bytes it came from, so only corrected characters are rewritten; styling,
+images, links, notes and metadata stay as they were. Nothing says whether an EPUB's text came
+from OCR, so the rules are stricter than for scanned pages. `--verbose` lists every
+correction. Running heads or page numbers stranded in the text are not removed.
 
 ### What the day-one spikes found (spec §8)
 

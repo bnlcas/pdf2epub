@@ -342,3 +342,60 @@ func context(_ hyphenated: Set<String> = [], words: Set<String> = []) -> LayoutC
         #expect(Normalizer.normalize("directions.\(on)159\(off)") == "directions.\(on)159\(off)")
     }
 }
+
+@Suite struct DroppedVowelTests {
+    let lex = Lexicon()
+    var fixer: OCRFixer { OCRFixer(suspects: OCRSuspects(lexicon: lex, lines: [])) }
+
+    @Test func mergedVowelsInLongWords() {
+        // OCR read "eo" as "c": c↔e plus a lost vowel, in a long word.
+        #expect(OCRFixer.isOCRConfusion("simultancusly", "simultaneously", vowelSlack: true))
+        #expect(fixer.validFix(original: "simultancusly", answer: "simultaneously") == "simultaneously")
+        #expect(fixer.validFix(original: "Simultancusly", answer: "Simultaneously") == "Simultaneously")
+    }
+
+    @Test func endToEndDictionaryFix() {
+        var blocks = [Block(page: 0, bbox: .zero, kind: .paragraph,
+                            text: "Simultancusly the envoys arrived at the capital.", flags: [.lowConfidence])]
+        let n = fixer.applyCertainFixes(&blocks)
+        #expect(n == 1)
+        #expect(blocks[0].text == "Simultaneously the envoys arrived at the capital.")
+    }
+
+    @Test func oldSpellingsAndForeignWordsStay() {
+        // A dropped consonant is a respelling, not a misread.
+        #expect(!OCRFixer.isOCRConfusion("economick", "economic", vowelSlack: true))
+        #expect(fixer.validFix(original: "rhetorick", answer: "rhetoric") == nil)
+        // Short words get no vowel slack.
+        #expect(!OCRFixer.isOCRConfusion("chuse", "chose", vowelSlack: false))
+        // A vowel dropped or added on its own: other languages and old forms, not misreads.
+        for (word, modern) in [("domestica", "domestic"), ("descente", "descent"), ("pleasaunce", "pleasance"),
+                               ("unforseen", "unforeseen"), ("paradisical", "paradisiacal"), ("Bromehead", "Bromeliad")] {
+            #expect(!OCRFixer.isOCRConfusion(word, modern, vowelSlack: true), "\(word)")
+        }
+        // A real word in another language stays, even capitalized and long.
+        #expect(fixer.validFix(original: "Historie", answer: "Historic") == nil)
+        #expect(lex.isWordInAnotherLanguage("Historie"))
+        #expect(!lex.isWordInAnotherLanguage("Simultancusly"))
+    }
+}
+
+@Suite struct GarbledQuoteTests {
+    @Test func spotsTheMacOS27Misreadings() {
+        for bad in ["into the neighbourhoodỊạỊ", "you are so teasingại", "about it.ii", "*Nonsense, nonsense!", "*Bingley®"] {
+            #expect(VisionOCR.looksGarbled(bad), "\(bad)")
+        }
+        for fine in ["the neighbourhood.”", "Henry ii was king", "chapter ii, verse 3", "a footnote* here", "* * *"] {
+            #expect(!VisionOCR.looksGarbled(fine), "\(fine)")
+        }
+    }
+
+    @Test func fallsBackToQuoteMarks() {
+        #expect(VisionOCR.quoteForGarble("neighbourhoodỊạỊ") == "neighbourhood”")
+        #expect(VisionOCR.quoteForGarble("teasingại") == "teasing”")
+        #expect(VisionOCR.quoteForGarble("about it.ii") == "about it.”")
+        #expect(VisionOCR.quoteForGarble("*Nonsense, nonsense!") == "“Nonsense, nonsense!")
+        #expect(VisionOCR.quoteForGarble("ẠI honour your") == "“I honour your")
+        #expect(VisionOCR.quoteForGarble("a gown--i") == "a gown--”")
+    }
+}

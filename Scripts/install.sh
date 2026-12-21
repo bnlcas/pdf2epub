@@ -1,5 +1,6 @@
 #!/bin/bash
-# Builds pdf2epub, installs it to ~/bin, and adds the Finder Quick Action "Convert to EPUB".
+# Builds pdf2epub, installs it to ~/bin, and adds the Finder Quick Actions "Convert to EPUB"
+# (for PDFs) and "Clean Up EPUB" (for EPUBs).
 #
 #   Scripts/install.sh            # install
 #   PREFIX=/usr/local/bin Scripts/install.sh
@@ -22,5 +23,6 @@ Scripts/make-quick-action.sh "$SERVICES" >/dev/null
 /System/Library/CoreServices/pbs -update 2>/dev/null || true
 
 echo "Installed $PREFIX/pdf2epub"
-echo "Installed Quick Action: right-click a PDF in Finder → Quick Actions → Convert to EPUB"
+echo "Installed Quick Actions: in Finder, right-click a PDF → Quick Actions → Convert to EPUB,"
+echo "                         or an EPUB → Quick Actions → Clean Up EPUB"
 case ":$PATH:" in *":$PREFIX:"*) ;; *) echo "Note: $PREFIX is not on your PATH (the Quick Action doesn't need it).";; esac

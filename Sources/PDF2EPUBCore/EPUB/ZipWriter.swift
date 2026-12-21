@@ -30,6 +30,15 @@ public struct ZipWriter {
             stored = deflated
             method = 8
         }
+        append(name: name, method: method, crc: crc, stored: stored, size: content.count)
+    }
+
+    /// Copies an entry from another archive without recompressing it.
+    public mutating func add(copying e: ZipReader.Entry) {
+        append(name: Data(e.name.utf8), method: e.method, crc: e.crc, stored: e.raw, size: e.size)
+    }
+
+    private mutating func append(name: Data, method: UInt16, crc: UInt32, stored: Data, size: Int) {
         let offset = UInt32(data.count)
         data.append(le32(0x04034b50))
         data.append(le16(20))           // version needed
@@ -39,13 +48,13 @@ public struct ZipWriter {
         data.append(le16(dosDate))
         data.append(le32(crc))
         data.append(le32(UInt32(stored.count)))
-        data.append(le32(UInt32(content.count)))
+        data.append(le32(UInt32(size)))
         data.append(le16(UInt16(name.count)))
         data.append(le16(0))            // extra length
         data.append(name)
         data.append(stored)
         entries.append(Entry(name: name, crc: crc, compressedSize: UInt32(stored.count),
-                             size: UInt32(content.count), method: method, offset: offset))
+                             size: UInt32(size), method: method, offset: offset))
     }
 
     public mutating func add(_ path: String, _ text: String, compress: Bool = true) {
